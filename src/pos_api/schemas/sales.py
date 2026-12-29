@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=200, strip_whitespace=True)]
 Phone = Annotated[str, StringConstraints(max_length=50, strip_whitespace=True)]
@@ -32,6 +32,7 @@ SalesOrderStatus = Literal[
 class CustomerCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    code: str | None = Field(default=None, max_length=40)
     name: Name
     name_ar: ArabicName | None = None
     customer_type: Literal["business", "individual"] = "business"
@@ -120,12 +121,38 @@ class CustomerResponse(BaseModel):
     address: str | None
     address_ar: str | None
     city: str | None
+    birthday_day: int | None
+    birthday_month: int | None
+    emirate: str | None
+    jurisdiction: str | None
+    country_code: str | None
+    street_building: str | None
+    state_or_province: str | None
+    legal_registration_type: str | None
+    legal_registration_number: str | None
+    issuing_authority: str | None
+    passport_country_code: str | None
+    e_invoicing_tin: str | None
+    note: str | None
     active: bool
 
 
 class CustomerListResponse(BaseModel):
     items: list[CustomerResponse]
     total: int
+
+
+class CustomerTransactionResponse(BaseModel):
+    kind: Literal["quotation", "sales_order"]
+    id: UUID
+    number: str
+    document_date: date
+    status: str
+    grand_total: Decimal
+
+
+class CustomerTransactionListResponse(BaseModel):
+    items: list[CustomerTransactionResponse]
 
 
 class SalesLineCreate(BaseModel):
@@ -241,6 +268,133 @@ class SalesOrderResponse(BaseModel):
 
 class SalesOrderListResponse(BaseModel):
     items: list[SalesOrderResponse]
+    total: int
+
+
+class SalesDeliveryLineCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: UUID
+    quantity: Decimal = Field(gt=0, decimal_places=4)
+
+
+class SalesDeliveryLineResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    product_id: UUID
+    unit_id: UUID
+    product_name: str
+    sku: str | None
+    unit_code: str
+    quantity: Decimal
+
+
+class SalesDeliveryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: UUID
+    location_id: UUID
+    order_id: UUID
+    delivery_date: date
+    time_slot: str | None = Field(default=None, max_length=100)
+    driver_or_fitter: str | None = Field(default=None, max_length=200)
+    delivery_address: str | None = Field(default=None, max_length=4000)
+    note: str | None = Field(default=None, max_length=4000)
+    items: list[SalesDeliveryLineCreate] = Field(min_length=1)
+
+
+class SalesDeliveryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    delivery_date: date | None = None
+    time_slot: str | None = Field(default=None, max_length=100)
+    driver_or_fitter: str | None = Field(default=None, max_length=200)
+    delivery_address: str | None = Field(default=None, max_length=4000)
+    note: str | None = Field(default=None, max_length=4000)
+    items: list[SalesDeliveryLineCreate] | None = None
+
+
+class SalesDeliveryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    number: str | None
+    customer_id: UUID
+    location_id: UUID
+    order_id: UUID | None
+    delivery_date: date
+    time_slot: str | None
+    driver_or_fitter: str | None
+    delivery_address: str | None
+    status: str
+    note: str | None
+    lines: list[SalesDeliveryLineResponse] = []
+
+
+class SalesDeliveryListResponse(BaseModel):
+    items: list[SalesDeliveryResponse]
+    total: int
+
+
+class SalesInvoiceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: UUID
+    location_id: UUID
+    order_id: UUID | None = None
+    delivery_ids: list[UUID] = Field(default_factory=list)
+    invoice_type: Literal["invoice", "advance_tax_invoice"] = "invoice"
+    invoice_date: date
+    due_date: date | None = None
+    customer_reference: str | None = Field(default=None, max_length=200)
+    prices_include_tax: bool = True
+    note: str | None = Field(default=None, max_length=4000)
+    items: list[SalesLineCreate] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_unique_deliveries(self) -> "SalesInvoiceCreate":
+        if len(set(self.delivery_ids)) != len(self.delivery_ids):
+            raise ValueError("Duplicate delivery IDs are not allowed")
+        return self
+
+
+class SalesInvoiceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invoice_date: date | None = None
+    due_date: date | None = None
+    customer_reference: str | None = Field(default=None, max_length=200)
+    prices_include_tax: bool | None = None
+    note: str | None = Field(default=None, max_length=4000)
+    items: list[SalesLineCreate] | None = None
+
+
+class SalesInvoiceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    number: str | None
+    customer_id: UUID
+    location_id: UUID
+    order_id: UUID | None
+    delivery_ids: list[UUID] = []
+    invoice_type: str
+    invoice_date: date
+    due_date: date | None
+    customer_reference: str | None
+    prices_include_tax: bool
+    status: str
+    note: str | None
+    subtotal: Decimal
+    discount_total: Decimal
+    tax_total: Decimal
+    grand_total: Decimal
+    lines: list[SalesLineResponse] = []
+
+
+class SalesInvoiceListResponse(BaseModel):
+    items: list[SalesInvoiceResponse]
     total: int
 
 

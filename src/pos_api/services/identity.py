@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from pos_api.db.models import (
@@ -16,6 +16,109 @@ from pos_api.db.models import (
 from pos_api.schemas.identity import LocationSummary, UserSummary
 
 ROLE_NAMES = dict(BUILT_IN_ROLES)
+
+
+def ensure_user_identity_available(
+    session: Session,
+    tenant_id: UUID,
+    *,
+    email: str,
+    user_identifier: str,
+    allow_existing_identity: bool,
+) -> UserAccount | None:
+    normalized_email = email.strip().lower()
+    accounts = list(
+        session.scalars(
+            select(UserAccount).where(func.lower(func.trim(UserAccount.email)) == normalized_email)
+        )
+    )
+    if len(accounts) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This email is associated with multiple global identities",
+        )
+    if accounts and not allow_existing_identity:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This email already belongs to a global identity",
+        )
+
+    user = accounts[0] if accounts else None
+    if user is not None:
+        if user.account_status == "disabled":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Account is disabled")
+        if session.get(TenantMembership, (tenant_id, user.id)) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This identity is already a member of the tenant",
+            )
+
+    normalized_identifier = user_identifier.strip().lower()
+    if session.scalar(
+        select(TenantMembership.user_id).where(
+            TenantMembership.tenant_id == tenant_id,
+            func.lower(func.trim(TenantMembership.user_identifier)) == normalized_identifier,
+        )
+    ) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This user ID is already in use for the tenant",
+        )
+    return user
+
+
+def create_tenant_user_membership(
+    session: Session,
+    tenant_id: UUID,
+    *,
+    name: str,
+    user_identifier: str,
+    email: str,
+    role_code: str,
+    location_ids: list[UUID],
+    password_hash: str | None = None,
+    account_status: str = "pending",
+    membership_status: str = "invited",
+    allow_existing_identity: bool = True,
+) -> tuple[TenantMembership, UserAccount]:
+    ensure_role_exists(role_code)
+    locations = ensure_locations_belong_to_tenant(session, tenant_id, location_ids)
+    user = ensure_user_identity_available(
+        session,
+        tenant_id,
+        email=email,
+        user_identifier=user_identifier,
+        allow_existing_identity=allow_existing_identity,
+    )
+    if user is None:
+        user = UserAccount(
+            name=name.strip(),
+            email=email.strip().lower(),
+            password_hash=password_hash,
+            account_status=account_status,
+        )
+        session.add(user)
+        session.flush()
+
+    membership = TenantMembership(
+        tenant_id=tenant_id,
+        user_id=user.id,
+        user_identifier=user_identifier.strip().lower(),
+        role_code=role_code,
+        membership_status=membership_status,
+    )
+    session.add(membership)
+    session.flush()
+    session.add_all(
+        MembershipLocation(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            location_id=location.id,
+        )
+        for location in locations
+    )
+    session.flush()
+    return membership, user
 
 
 def memberships_locations(

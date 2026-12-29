@@ -1,7 +1,7 @@
 import logging
 import smtplib
 from datetime import timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select, update
@@ -34,6 +34,7 @@ from pos_api.services.email import EmailDeliveryUnavailable, send_identity_link
 from pos_api.services.identity import (
     ROLE_NAMES,
     allowed_location_ids,
+    create_tenant_user_membership,
     ensure_locations_belong_to_tenant,
     ensure_locations_within_actor_scope,
     ensure_role_exists,
@@ -193,7 +194,7 @@ def create_user(
     ensure_role_exists(body.role_code)
     if not may_assign_role(principal.membership.role_code, body.role_code):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Role assignment denied")
-    locations = ensure_locations_belong_to_tenant(
+    ensure_locations_belong_to_tenant(
         session,
         principal.tenant.id,
         body.location_ids,
@@ -209,71 +210,28 @@ def create_user(
     )
 
     email = str(body.email).strip().lower()
-    matching_accounts = list(
-        session.scalars(select(UserAccount).where(func.lower(UserAccount.email) == email))
-    )
-    if len(matching_accounts) > 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This email is associated with multiple global identities",
-        )
-    user = (
-        matching_accounts[0]
-        if matching_accounts
-        else UserAccount(
-            id=uuid4(),
-            name=body.name.strip(),
-            email=email,
-            account_status="pending",
-        )
-    )
-    if user.account_status == "disabled":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Account is disabled")
-    if (
-        session.get(
-            TenantMembership,
-            (principal.tenant.id, user.id),
-        )
-        is not None
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This identity is already a member of the tenant",
-        )
-
     now = utc_now()
     token_value = new_token()
-    membership = TenantMembership(
-        tenant_id=principal.tenant.id,
-        user_id=user.id,
-        user_identifier=body.user_identifier.strip().lower(),
-        role_code=body.role_code,
-        membership_status="invited",
-    )
-    token = IdentityToken(
-        tenant_id=principal.tenant.id,
-        user_id=user.id,
-        purpose="invite",
-        token_digest=digest_token(token_value),
-        expires_at=now + timedelta(hours=24),
-    )
     try:
-        if not matching_accounts:
-            session.add(user)
-            session.flush()
-        session.add(membership)
-        session.flush()
+        membership, user = create_tenant_user_membership(
+            session,
+            principal.tenant.id,
+            name=body.name,
+            user_identifier=body.user_identifier,
+            email=email,
+            role_code=body.role_code,
+            location_ids=body.location_ids,
+        )
+        token = IdentityToken(
+            tenant_id=principal.tenant.id,
+            user_id=user.id,
+            purpose="invite",
+            token_digest=digest_token(token_value),
+            expires_at=now + timedelta(hours=24),
+        )
         session.add(token)
         session.flush()
         _send_invite(settings, email, token_value)
-        session.add_all(
-            MembershipLocation(
-                tenant_id=principal.tenant.id,
-                user_id=user.id,
-                location_id=location.id,
-            )
-            for location in locations
-        )
         record_audit_event(
             session,
             request,

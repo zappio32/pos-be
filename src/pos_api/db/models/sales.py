@@ -407,3 +407,316 @@ class SalesOrderLine(Base):
         back_populates="lines",
         foreign_keys="[SalesOrderLine.order_id]",
     )
+
+
+class SalesDelivery(Base):
+    __tablename__ = "sales_delivery"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("tenant_id", "customer_id"),
+            ("customer.tenant_id", "customer.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "location_id"),
+            ("business_location.tenant_id", "business_location.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "order_id"),
+            ("sales_order.tenant_id", "sales_order.id"),
+        ),
+        UniqueConstraint("tenant_id", "id"),
+        CheckConstraint(
+            "status IN ('draft', 'scheduled', 'posted', 'cancelled')",
+            name="ck_sales_delivery_status",
+        ),
+        Index("ix_sales_delivery_tenant_id", "tenant_id"),
+        Index("ix_sales_delivery_customer_id", "customer_id"),
+        Index("ix_sales_delivery_location_id", "location_id"),
+        Index("ix_sales_delivery_order_id", "order_id"),
+        Index(
+            "uq_sales_delivery_tenant_number_ci",
+            "tenant_id",
+            text("lower(trim(number))"),
+            unique=True,
+            postgresql_where=text("number IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("customer.id", ondelete="RESTRICT"), nullable=False
+    )
+    location_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("business_location.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    order_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    number: Mapped[str | None] = mapped_column(String(40))
+    delivery_date: Mapped[date] = mapped_column(Date, nullable=False)
+    time_slot: Mapped[str | None] = mapped_column(String(100))
+    driver_or_fitter: Mapped[str | None] = mapped_column(String(200))
+    delivery_address: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("user_account.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("user_account.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    lines: Mapped[list["SalesDeliveryLine"]] = relationship(
+        back_populates="delivery",
+        cascade="all, delete-orphan",
+        foreign_keys="[SalesDeliveryLine.delivery_id]",
+    )
+
+
+class SalesDeliveryLine(Base):
+    __tablename__ = "sales_delivery_line"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("tenant_id", "delivery_id"),
+            ("sales_delivery.tenant_id", "sales_delivery.id"),
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "product_id"),
+            ("product.tenant_id", "product.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "unit_id"),
+            ("product_unit.tenant_id", "product_unit.id"),
+        ),
+        CheckConstraint("quantity > 0", name="ck_sales_delivery_line_quantity"),
+        Index("ix_sales_delivery_line_delivery_id", "delivery_id"),
+        Index("ix_sales_delivery_line_product_id", "product_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    delivery_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sales_delivery.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    product_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("product.id", ondelete="RESTRICT"), nullable=False
+    )
+    unit_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("product_unit.id", ondelete="RESTRICT"), nullable=False
+    )
+    product_name: Mapped[str] = mapped_column(Text, nullable=False)
+    sku: Mapped[str | None] = mapped_column(String(80))
+    unit_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(16, 4), nullable=False)
+    delivery: Mapped[SalesDelivery] = relationship(
+        back_populates="lines",
+        foreign_keys="[SalesDeliveryLine.delivery_id]",
+    )
+
+
+class SalesInvoice(Base):
+    __tablename__ = "sales_invoice"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("tenant_id", "customer_id"),
+            ("customer.tenant_id", "customer.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "location_id"),
+            ("business_location.tenant_id", "business_location.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "order_id"),
+            ("sales_order.tenant_id", "sales_order.id"),
+        ),
+        UniqueConstraint("tenant_id", "id"),
+        CheckConstraint(
+            "invoice_type IN ('invoice', 'advance_tax_invoice', 'credit_note', 'debit_note')",
+            name="ck_sales_invoice_type",
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'posted', 'cancelled')",
+            name="ck_sales_invoice_status",
+        ),
+        CheckConstraint("subtotal >= 0", name="ck_sales_invoice_subtotal"),
+        CheckConstraint("discount_total >= 0", name="ck_sales_invoice_discount_total"),
+        CheckConstraint("tax_total >= 0", name="ck_sales_invoice_tax_total"),
+        CheckConstraint("grand_total >= 0", name="ck_sales_invoice_grand_total"),
+        Index("ix_sales_invoice_tenant_id", "tenant_id"),
+        Index("ix_sales_invoice_customer_id", "customer_id"),
+        Index("ix_sales_invoice_location_id", "location_id"),
+        Index("ix_sales_invoice_order_id", "order_id"),
+        Index(
+            "uq_sales_invoice_tenant_number_ci",
+            "tenant_id",
+            text("lower(trim(number))"),
+            unique=True,
+            postgresql_where=text("number IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("customer.id", ondelete="RESTRICT"), nullable=False
+    )
+    location_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("business_location.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    order_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    number: Mapped[str | None] = mapped_column(String(40))
+    invoice_type: Mapped[str] = mapped_column(String(30), nullable=False, default="invoice")
+    invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    customer_reference: Mapped[str | None] = mapped_column(String(200))
+    prices_include_tax: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    note: Mapped[str | None] = mapped_column(Text)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    discount_total: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    tax_total: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    grand_total: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    created_by: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("user_account.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("user_account.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    lines: Mapped[list["SalesInvoiceLine"]] = relationship(
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+        foreign_keys="[SalesInvoiceLine.invoice_id]",
+    )
+    deliveries: Mapped[list["SalesInvoiceDelivery"]] = relationship(
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+        foreign_keys="[SalesInvoiceDelivery.invoice_id]",
+    )
+
+    @property
+    def delivery_ids(self) -> list[UUID]:
+        return [delivery.delivery_id for delivery in self.deliveries]
+
+
+class SalesInvoiceLine(Base):
+    __tablename__ = "sales_invoice_line"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("tenant_id", "invoice_id"),
+            ("sales_invoice.tenant_id", "sales_invoice.id"),
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "product_id"),
+            ("product.tenant_id", "product.id"),
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "unit_id"),
+            ("product_unit.tenant_id", "product_unit.id"),
+        ),
+        CheckConstraint("quantity > 0", name="ck_sales_invoice_line_quantity"),
+        CheckConstraint("unit_price >= 0", name="ck_sales_invoice_line_unit_price"),
+        CheckConstraint(
+            "discount_percent >= 0 AND discount_percent <= 100",
+            name="ck_sales_invoice_line_discount",
+        ),
+        CheckConstraint("tax_amount >= 0", name="ck_sales_invoice_line_tax"),
+        CheckConstraint("line_total >= 0", name="ck_sales_invoice_line_total"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    invoice_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sales_invoice.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    product_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("product.id", ondelete="RESTRICT"), nullable=False
+    )
+    unit_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("product_unit.id", ondelete="RESTRICT"), nullable=False
+    )
+    product_name: Mapped[str] = mapped_column(Text, nullable=False)
+    sku: Mapped[str | None] = mapped_column(String(80))
+    unit_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(16, 4), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    vat_code: Mapped[str | None] = mapped_column(String(2))
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
+    invoice: Mapped[SalesInvoice] = relationship(
+        back_populates="lines",
+        foreign_keys="[SalesInvoiceLine.invoice_id]",
+    )
+
+
+class SalesInvoiceDelivery(Base):
+    __tablename__ = "sales_invoice_delivery"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("tenant_id", "invoice_id"),
+            ("sales_invoice.tenant_id", "sales_invoice.id"),
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ("tenant_id", "delivery_id"),
+            ("sales_delivery.tenant_id", "sales_delivery.id"),
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("tenant_id", "invoice_id", "delivery_id"),
+        Index("ix_sales_invoice_delivery_invoice_id", "invoice_id"),
+        Index("ix_sales_invoice_delivery_delivery_id", "delivery_id"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    invoice_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sales_invoice.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    delivery_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sales_delivery.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    invoice: Mapped[SalesInvoice] = relationship(
+        back_populates="deliveries",
+        foreign_keys="[SalesInvoiceDelivery.invoice_id]",
+    )

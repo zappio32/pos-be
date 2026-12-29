@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 pos-bootstrap = "pos_api.bootstrap:main"
+pos-create-user = "pos_api.user_cli:main"
 
 [project.optional-dependencies]
 dev = [

@@ -11,7 +11,6 @@ from pos_api.dependencies import (
     locations_manage_required,
     locations_read_required,
     require_csrf,
-    users_manage_required,
 )
 from pos_api.schemas.identity import LocationSummary
 from pos_api.schemas.locations import LocationCreate, LocationDetails, LocationUpdate
@@ -56,7 +55,7 @@ def _record_conflicting_write(
 
 @router.get("", response_model=list[LocationSummary])
 def get_locations(
-    principal: Principal = Depends(users_manage_required),
+    principal: Principal = Depends(locations_read_required),
     session: Session = Depends(get_db_session),
 ) -> list[LocationSummary]:
     allowed_ids = allowed_location_ids(
@@ -80,14 +79,12 @@ def get_managed_locations(
 ) -> list[LocationDetails]:
     role_code = principal.membership.role_code
     include_inactive = role_code == "owner"
-    allowed_ids = None
-    if role_code == "store_manager":
-        allowed_ids = allowed_location_ids(
-            session,
-            principal.tenant.id,
-            principal.user.id,
-            role_code,
-        )
+    allowed_ids = allowed_location_ids(
+        session,
+        principal.tenant.id,
+        principal.user.id,
+        role_code,
+    )
     locations = list_locations(
         session,
         principal.tenant.id,

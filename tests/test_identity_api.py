@@ -482,6 +482,10 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "sales.manage",
         "sales.approve",
         "sales.cancel",
+        "accounting.read",
+        "accounting.manage",
+        "accounting.post",
+        "accounting.cancel",
     }
     assert ROLE_PERMISSIONS["admin"] == {
         "users.read",
@@ -501,7 +505,17 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "sales.manage",
         "sales.approve",
         "sales.cancel",
+        "accounting.read",
+        "accounting.manage",
+        "accounting.post",
+        "accounting.cancel",
     }
+    assert ROLE_PERMISSIONS["accountant"] == {
+        "accounting.read",
+        "accounting.manage",
+        "accounting.post",
+    }
+    assert ROLE_PERMISSIONS["cashier"] == {"sales.read", "sales.manage"}
     assert ROLE_PERMISSIONS["store_manager"] == {
         "products.read",
         "products.manage",
@@ -517,20 +531,126 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "sales.manage",
         "sales.approve",
         "sales.cancel",
+        "accounting.read",
+        "accounting.manage",
+        "accounting.post",
     }
-    assert ROLE_PERMISSIONS["auditor"] == {"users.read", "audit.read"}
-    assert ROLE_PERMISSIONS["internal_auditor"] == {"users.read", "audit.read"}
+    assert ROLE_PERMISSIONS["auditor"] == {
+        "users.read",
+        "audit.read",
+        "accounting.read",
+    }
+    assert ROLE_PERMISSIONS["internal_auditor"] == {
+        "users.read",
+        "audit.read",
+        "accounting.read",
+    }
+    assert ROLE_PERMISSIONS["sales_executive"] == {"sales.read", "sales.manage"}
     assert all(
         not permissions
         for role, permissions in ROLE_PERMISSIONS.items()
         if role not in {
             "owner",
+            "accountant",
             "admin",
+            "cashier",
             "store_manager",
             "auditor",
             "internal_auditor",
+            "sales_executive",
         }
     )
+
+
+@pytest.mark.anyio
+async def test_owner_and_admin_access_and_location_scope(api_state) -> None:
+    app, ids = api_state
+    with app.state.session_factory() as session:
+        admin = UserAccount(
+            name="Tenant A Admin",
+            email="admin-access@example.test",
+            password_hash=hash_password(PASSWORD),
+            account_status="active",
+        )
+        session.add(admin)
+        session.flush()
+        session.add(
+            TenantMembership(
+                tenant_id=ids["tenant_a"],
+                user_id=admin.id,
+                user_identifier="admin-access",
+                role_code="admin",
+                membership_status="active",
+            )
+        )
+        session.flush()
+        session.add(
+            MembershipLocation(
+                tenant_id=ids["tenant_a"],
+                user_id=admin.id,
+                location_id=ids["location_a"],
+            )
+        )
+        session.commit()
+
+    async with (
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as owner_client,
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as admin_client,
+    ):
+        await login(owner_client)
+        for path in (
+            "/api/v1/company",
+            "/api/v1/audit-events",
+            "/api/v1/products",
+            "/api/v1/suppliers",
+            "/api/v1/purchase-orders",
+            "/api/v1/customers",
+            "/api/v1/sales-invoices",
+            "/api/v1/accounting/accounts",
+            "/api/v1/accounting/journal-entries",
+        ):
+            assert (await owner_client.get(path)).status_code == 200, path
+        owner_locations = await owner_client.get("/api/v1/locations/manage")
+        assert {item["id"] for item in owner_locations.json()} == {
+            str(ids["location_a"]),
+            str(ids["location_a_other"]),
+        }
+
+        await login(admin_client, user="admin-access")
+        for path in (
+            "/api/v1/users",
+            "/api/v1/roles",
+            "/api/v1/products",
+            "/api/v1/suppliers",
+            "/api/v1/purchase-orders",
+            "/api/v1/customers",
+            "/api/v1/sales-invoices",
+            "/api/v1/accounting/accounts",
+            "/api/v1/accounting/journal-entries",
+        ):
+            assert (await admin_client.get(path)).status_code == 200, path
+
+        assert (await admin_client.get("/api/v1/company")).status_code == 403
+        assert (await admin_client.get("/api/v1/audit-events")).status_code == 403
+        admin_locations = await admin_client.get("/api/v1/locations/manage")
+        assert {item["id"] for item in admin_locations.json()} == {
+            str(ids["location_a"])
+        }
+        denied_location_create = await admin_client.post(
+            "/api/v1/locations",
+            json={"name": "Forbidden", "location_type": "store"},
+            headers={
+                "Origin": ORIGIN,
+                "X-CSRF-Token": admin_client.cookies.get("pos_csrf"),
+            },
+        )
+        assert denied_location_create.status_code == 403
 
 
 @pytest.mark.anyio
@@ -1301,7 +1421,7 @@ async def test_supplier_and_purchase_order_workflow(api_state) -> None:
 
 
 @pytest.mark.anyio
-async def test_admin_and_store_manager_get_active_locations_for_purchasing(api_state) -> None:
+async def test_admin_and_store_manager_get_only_assigned_active_locations(api_state) -> None:
     app, ids = api_state
     with app.state.session_factory() as session:
         tenant = session.scalar(select(Tenant).where(Tenant.code == "tenant-a"))
@@ -1342,19 +1462,38 @@ async def test_admin_and_store_manager_get_active_locations_for_purchasing(api_s
                 membership_status="active",
             ),
         ])
+        session.flush()
+        session.add_all(
+            [
+                MembershipLocation(
+                    tenant_id=tenant.id,
+                    user_id=admin.id,
+                    location_id=ids["location_a"],
+                ),
+                MembershipLocation(
+                    tenant_id=tenant.id,
+                    user_id=store_manager.id,
+                    location_id=ids["location_a_other"],
+                ),
+            ]
+        )
         session.commit()
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
     ) as client:
-        for user_identifier in ("purchasing-admin", "purchasing-store"):
+        expected = {
+            "purchasing-admin": {str(ids["location_a"])},
+            "purchasing-store": {str(ids["location_a_other"])},
+        }
+        for user_identifier in expected:
             await login(client, user=user_identifier)
             response = await client.get("/api/v1/locations/manage")
             assert response.status_code == 200
             locations = response.json()
             assert all(location["active"] is True for location in locations)
-            assert all(location["name"] != "Inactive Location" for location in locations)
+            assert {location["id"] for location in locations} == expected[user_identifier]
 
 
 @pytest.mark.anyio
@@ -1383,7 +1522,30 @@ async def test_customer_quotation_and_sales_order_workflow(api_state) -> None:
         )
         assert customer.status_code == 201, customer.text
         customer_id = customer.json()["id"]
-        assert customer.json()["code"].startswith("CUS-")
+        assert customer.json()["code"].startswith("C")
+
+        custom = await client.post(
+            "/api/v1/customers",
+            json={
+                "code": "CUST-100",
+                "name": "Custom Code Customer",
+                "customer_type": "business",
+            },
+            headers=headers,
+        )
+        assert custom.status_code == 201
+        assert custom.json()["code"] == "CUST-100"
+
+        duplicate_code = await client.post(
+            "/api/v1/customers",
+            json={
+                "code": "cust-100",
+                "name": "Another Customer",
+                "customer_type": "business",
+            },
+            headers=headers,
+        )
+        assert duplicate_code.status_code == 409
 
         duplicate = await client.post(
             "/api/v1/customers",
@@ -1466,6 +1628,13 @@ async def test_customer_quotation_and_sales_order_workflow(api_state) -> None:
         assert repeated.status_code == 200
         assert repeated.json()["order_id"] == converted.json()["order_id"]
 
+        transactions = await client.get(
+            f"/api/v1/customers/{customer_id}/transactions",
+            headers={"Origin": ORIGIN},
+        )
+        assert transactions.status_code == 200
+        assert len(transactions.json()["items"]) == 2
+
         sales_order = await client.post(
             "/api/v1/sales-orders",
             json={
@@ -1493,6 +1662,422 @@ async def test_customer_quotation_and_sales_order_workflow(api_state) -> None:
             headers=headers,
         )
         assert empty_update.status_code == 422
+
+        mismatched_delivery = await client.post(
+            "/api/v1/sales-deliveries",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a_other"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_date": "2026-12-27",
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert mismatched_delivery.status_code == 422
+
+        draft_delivery = await client.post(
+            "/api/v1/sales-deliveries",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_date": "2026-12-27",
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert draft_delivery.status_code == 409
+
+        confirmed_order = await client.post(
+            f"/api/v1/sales-orders/{sales_order.json()['id']}/status",
+            json={"status": "confirmed"},
+            headers=headers,
+        )
+        assert confirmed_order.status_code == 200
+
+        unrelated_product = await client.post(
+            "/api/v1/products",
+            json={
+                "name": "Unordered sale cable",
+                "unit_id": unit.json()["id"],
+                "selling_price": "10.00",
+                "vat_code": "SR",
+            },
+            headers=headers,
+        )
+        assert unrelated_product.status_code == 201
+        unrelated_delivery_line = await client.post(
+            "/api/v1/sales-deliveries",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_date": "2026-12-27",
+                "items": [
+                    {
+                        "product_id": unrelated_product.json()["id"],
+                        "quantity": "1",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert unrelated_delivery_line.status_code == 422
+
+        delivery = await client.post(
+            "/api/v1/sales-deliveries",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_date": "2026-12-27",
+                "time_slot": "10:00-12:00",
+                "driver_or_fitter": "Delivery Team",
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert delivery.status_code == 201
+        delivery_id = delivery.json()["id"]
+
+        scheduled = await client.post(
+            f"/api/v1/sales-deliveries/{delivery_id}/status",
+            json={"status": "scheduled"},
+            headers=headers,
+        )
+        assert scheduled.status_code == 200
+
+        posted = await client.post(
+            f"/api/v1/sales-deliveries/{delivery_id}/status",
+            json={"status": "posted"},
+            headers=headers,
+        )
+        assert posted.status_code == 409
+        assert "stock-ledger" in posted.text
+
+        invoice = await client.post(
+            "/api/v1/sales-invoices",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_ids": [delivery_id],
+                "invoice_type": "invoice",
+                "invoice_date": "2026-12-27",
+                "prices_include_tax": False,
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                        "unit_price": "100.00",
+                        "discount_percent": "0",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert invoice.status_code == 201
+        assert invoice.json()["grand_total"] == "105.00"
+        assert invoice.json()["due_date"] == "2026-12-27"
+        invoice_id = invoice.json()["id"]
+
+        duplicate_delivery_invoice = await client.post(
+            "/api/v1/sales-invoices",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a"]),
+                "invoice_date": "2026-12-27",
+                "delivery_ids": [delivery_id, delivery_id],
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                        "unit_price": "100.00",
+                        "discount_percent": "0",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert duplicate_delivery_invoice.status_code == 422
+
+        mismatched_invoice = await client.post(
+            "/api/v1/sales-invoices",
+            json={
+                "customer_id": customer_id,
+                "location_id": str(ids["location_a_other"]),
+                "order_id": sales_order.json()["id"],
+                "delivery_ids": [delivery_id],
+                "invoice_date": "2026-12-27",
+                "prices_include_tax": False,
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                        "unit_price": "100.00",
+                        "discount_percent": "0",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert mismatched_invoice.status_code == 422
+
+        invoice_mode_update = await client.patch(
+            f"/api/v1/sales-invoices/{invoice_id}",
+            json={"prices_include_tax": True},
+            headers=headers,
+        )
+        assert invoice_mode_update.status_code == 200
+        assert invoice_mode_update.json()["grand_total"] == "100.00"
+
+        invoice_post = await client.post(
+            f"/api/v1/sales-invoices/{invoice_id}/post",
+            headers=headers,
+        )
+        assert invoice_post.status_code == 200
+        assert invoice_post.json()["number"].startswith("INV-")
+
+        repeated_invoice_post = await client.post(
+            f"/api/v1/sales-invoices/{invoice_id}/post",
+            headers=headers,
+        )
+        assert repeated_invoice_post.status_code == 409
+
+        invoice_cancel = await client.post(
+            f"/api/v1/sales-invoices/{invoice_id}/cancel",
+            headers=headers,
+        )
+        assert invoice_cancel.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_customer_receipt_allocates_posted_invoice(api_state) -> None:
+    app, ids = api_state
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        await login(client)
+        csrf = client.cookies.get("pos_csrf")
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": csrf}
+
+        customer = await client.post(
+            "/api/v1/customers",
+            json={"name": "Receipt Customer", "customer_type": "business"},
+            headers=headers,
+        )
+        assert customer.status_code == 201
+
+        cash = await client.post(
+            "/api/v1/accounting/accounts",
+            json={"code": "1110", "name": "Cash", "account_type": "asset"},
+            headers=headers,
+        )
+        assert cash.status_code == 201
+
+        unit = await client.post(
+            "/api/v1/product-units",
+            json={"name": "Piece", "code": "EA", "decimals": 0},
+            headers=headers,
+        )
+        assert unit.status_code == 201
+        product = await client.post(
+            "/api/v1/products",
+            json={
+                "name": "Receipt cable",
+                "unit_id": unit.json()["id"],
+                "selling_price": "100.00",
+                "vat_code": "SR",
+            },
+            headers=headers,
+        )
+        assert product.status_code == 201
+
+        invoice = await client.post(
+            "/api/v1/sales-invoices",
+            json={
+                "customer_id": customer.json()["id"],
+                "location_id": str(ids["location_a"]),
+                "invoice_type": "invoice",
+                "invoice_date": "2026-12-28",
+                "prices_include_tax": True,
+                "items": [
+                    {
+                        "product_id": product.json()["id"],
+                        "quantity": "1",
+                        "unit_price": "100.00",
+                        "discount_percent": "0",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert invoice.status_code == 201
+
+        invoice_post = await client.post(
+            f"/api/v1/sales-invoices/{invoice.json()['id']}/post",
+            headers=headers,
+        )
+        assert invoice_post.status_code == 200
+
+        receipt = await client.post(
+            "/api/v1/accounting/customer-receipts",
+            json={
+                "customer_id": customer.json()["id"],
+                "paid_into_account_id": cash.json()["id"],
+                "receipt_date": "2026-12-28",
+                "amount": "50.00",
+                "reference": "PARTIAL-001",
+                "allocations": [
+                    {
+                        "invoice_id": invoice.json()["id"],
+                        "amount": "50.00",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert receipt.status_code == 201
+        assert receipt.json()["status"] == "draft"
+
+        posted = await client.post(
+            f"/api/v1/accounting/customer-receipts/{receipt.json()['id']}/post",
+            headers=headers,
+        )
+        assert posted.status_code == 200
+        assert posted.json()["status"] == "posted"
+
+        repeated = await client.post(
+            f"/api/v1/accounting/customer-receipts/{receipt.json()['id']}/post",
+            headers=headers,
+        )
+        assert repeated.status_code == 409
+
+        cancelled = await client.post(
+            f"/api/v1/accounting/customer-receipts/{receipt.json()['id']}/cancel",
+            headers=headers,
+        )
+        assert cancelled.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_accounting_double_entry_post_reverse_and_reports(api_state) -> None:
+    app, _ = api_state
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        await login(client)
+        csrf = client.cookies.get("pos_csrf")
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": csrf}
+
+        cash = await client.post(
+            "/api/v1/accounting/accounts",
+            json={"code": "1110", "name": "Cash", "account_type": "asset"},
+            headers=headers,
+        )
+        assert cash.status_code == 201
+        sales = await client.post(
+            "/api/v1/accounting/accounts",
+            json={"code": "4100", "name": "Sales", "account_type": "income"},
+            headers=headers,
+        )
+        assert sales.status_code == 201
+
+        period = await client.post(
+            "/api/v1/accounting/periods",
+            json={
+                "name": "December 2026",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-31",
+            },
+            headers=headers,
+        )
+        assert period.status_code == 201
+
+        unbalanced = await client.post(
+            "/api/v1/accounting/journal-entries",
+            json={
+                "entry_date": "2026-12-28",
+                "period_id": period.json()["id"],
+                "description": "Unbalanced test",
+                "lines": [
+                    {"account_id": cash.json()["id"], "debit": "100.00", "credit": "0"},
+                    {"account_id": sales.json()["id"], "debit": "0", "credit": "90.00"},
+                ],
+            },
+            headers=headers,
+        )
+        assert unbalanced.status_code == 422
+
+        entry = await client.post(
+            "/api/v1/accounting/journal-entries",
+            json={
+                "entry_date": "2026-12-28",
+                "period_id": period.json()["id"],
+                "description": "Cash sale",
+                "lines": [
+                    {"account_id": cash.json()["id"], "debit": "100.00", "credit": "0"},
+                    {"account_id": sales.json()["id"], "debit": "0", "credit": "100.00"},
+                ],
+            },
+            headers=headers,
+        )
+        assert entry.status_code == 201
+        assert entry.json()["status"] == "draft"
+
+        posted = await client.post(
+            f"/api/v1/accounting/journal-entries/{entry.json()['id']}/post",
+            headers=headers,
+        )
+        assert posted.status_code == 200
+        assert posted.json()["status"] == "posted"
+
+        repeated = await client.post(
+            f"/api/v1/accounting/journal-entries/{entry.json()['id']}/post",
+            headers=headers,
+        )
+        assert repeated.status_code == 409
+
+        reversal = await client.post(
+            f"/api/v1/accounting/journal-entries/{entry.json()['id']}/reverse",
+            params={"reversal_date": "2026-12-28"},
+            headers=headers,
+        )
+        assert reversal.status_code == 200
+        assert reversal.json()["entry_type"] == "reversal"
+        assert reversal.json()["status"] == "posted"
+
+        trial = await client.get(
+            "/api/v1/accounting/reports/trial-balance",
+            params={"as_of_date": "2026-12-28"},
+        )
+        assert trial.status_code == 200
+        assert trial.json()["balanced"] is True
+
+        duplicate_code = await client.post(
+            "/api/v1/accounting/accounts",
+            json={"code": "1110", "name": "Duplicate cash", "account_type": "asset"},
+            headers=headers,
+        )
+        assert duplicate_code.status_code == 409
 
 
 @pytest.mark.anyio

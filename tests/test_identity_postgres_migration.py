@@ -34,6 +34,23 @@ COMPANY_PROFILE_COLUMNS = {
     "jurisdiction",
     "business_type",
 }
+PHASE6_TABLES = {
+    "sales_delivery",
+    "sales_delivery_line",
+    "sales_invoice",
+    "sales_invoice_line",
+    "sales_invoice_delivery",
+}
+ACCOUNTING_TABLES = {
+    "accounting_account",
+    "accounting_period",
+    "journal_entry",
+    "journal_entry_line",
+}
+RECEIPT_TABLES = {
+    "customer_receipt",
+    "customer_receipt_allocation",
+}
 pytestmark = pytest.mark.skipif(
     not TEST_DATABASE_URL,
     reason="Set TEST_DATABASE_URL to the approved disposable PostgreSQL database.",
@@ -103,6 +120,17 @@ def test_identity_migration_creates_expected_schema_and_builtin_role_catalog(
             constraint["name"]
             for constraint in inspector.get_check_constraints("tenant_membership")
         }
+        assert PHASE6_TABLES.issubset(inspector.get_table_names())
+        assert "ck_sales_delivery_status" in {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("sales_delivery")
+        }
+        assert "ck_sales_invoice_status" in {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("sales_invoice")
+        }
+        assert ACCOUNTING_TABLES.issubset(inspector.get_table_names())
+        assert RECEIPT_TABLES.issubset(inspector.get_table_names())
         assert "uq_tenant_membership_user_identifier_ci" in {
             index["name"] for index in inspector.get_indexes("tenant_membership")
         }

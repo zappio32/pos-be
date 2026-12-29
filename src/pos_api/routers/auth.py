@@ -1,3 +1,4 @@
+
 from datetime import timedelta
 from uuid import UUID
 
@@ -59,6 +60,7 @@ def _set_auth_cookies(
     session_token: str,
     csrf_token: str,
 ) -> None:
+    # Session cookie remains restricted to API endpoints.
     response.set_cookie(
         settings.session_cookie_name,
         session_token,
@@ -68,6 +70,18 @@ def _set_auth_cookies(
         samesite="lax",
         path="/api/v1",
     )
+
+    # Remove legacy CSRF cookie scoped to /api/v1.
+    response.delete_cookie(
+        settings.csrf_cookie_name,
+        path="/api/v1",
+        secure=settings.session_cookie_secure,
+        httponly=False,
+        samesite="lax",
+    )
+
+    # CSRF cookie must be readable by frontend JavaScript
+    # running at the application root.
     response.set_cookie(
         settings.csrf_cookie_name,
         csrf_token,
@@ -75,7 +89,7 @@ def _set_auth_cookies(
         httponly=False,
         secure=settings.session_cookie_secure,
         samesite="lax",
-        path="/api/v1",
+        path="/",
     )
 
 
@@ -87,6 +101,17 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
         httponly=True,
         samesite="lax",
     )
+
+    # Remove the current root-scoped CSRF cookie.
+    response.delete_cookie(
+        settings.csrf_cookie_name,
+        path="/",
+        secure=settings.session_cookie_secure,
+        httponly=False,
+        samesite="lax",
+    )
+
+    # Also remove any legacy CSRF cookie.
     response.delete_cookie(
         settings.csrf_cookie_name,
         path="/api/v1",
@@ -116,6 +141,7 @@ def _failed_login(
         membership.login_failure_count += 1
         if membership.login_failure_count >= settings.login_failure_limit:
             membership.login_locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
+
     record_audit_event(
         session,
         request,
@@ -149,11 +175,13 @@ def _consume_token(
         )
         .with_for_update()
     ).one_or_none()
+
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This one-time code is invalid or expired",
         )
+
     return row[0], row[1], row[2]
 
 
@@ -167,11 +195,17 @@ def login(
     ensure_allowed_origin(request)
     settings: Settings = request.app.state.settings
     now = utc_now()
+
     tenant_code = body.tenant_code.strip().lower()
     user_identifier = body.user_identifier.strip().lower()
-    tenant = session.scalar(select(Tenant).where(func.lower(func.trim(Tenant.code)) == tenant_code))
+
+    tenant = session.scalar(
+        select(Tenant).where(func.lower(func.trim(Tenant.code)) == tenant_code)
+    )
+
     membership: TenantMembership | None = None
     user: UserAccount | None = None
+
     if tenant is not None:
         row = session.execute(
             select(TenantMembership, UserAccount)
@@ -182,21 +216,30 @@ def login(
             )
             .with_for_update(of=UserAccount)
         ).one_or_none()
+
         if row is not None:
             membership, user = row
 
     password = body.password.get_secret_value()
+
     if membership is None or user is None:
         verify_password(dummy_password_hash(), password)
         _failed_login(
-            session, request, tenant.id if tenant else None, None, now=now, settings=settings
+            session,
+            request,
+            tenant.id if tenant else None,
+            None,
+            now=now,
+            settings=settings,
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=GENERIC_LOGIN_ERROR,
         )
 
-    if membership.login_locked_until is not None and as_utc(membership.login_locked_until) > now:
+    if membership.login_locked_until is not None and as_utc(
+        membership.login_locked_until
+    ) > now:
         _failed_login(
             session,
             request,
@@ -212,13 +255,21 @@ def login(
         )
 
     verified = verify_password(user.password_hash, password)
+
     if (
         not verified
         or user.account_status != "active"
         or membership.membership_status != "active"
         or membership.role_code not in {code for code, _ in BUILT_IN_ROLES}
     ):
-        _failed_login(session, request, tenant.id, membership, now=now, settings=settings)
+        _failed_login(
+            session,
+            request,
+            tenant.id,
+            membership,
+            now=now,
+            settings=settings,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=GENERIC_LOGIN_ERROR,
@@ -227,7 +278,10 @@ def login(
     membership.login_failure_count = 0
     membership.login_failure_window_started_at = None
     membership.login_locked_until = None
-    if user.password_hash is not None and password_hasher().check_needs_rehash(user.password_hash):
+
+    if user.password_hash is not None and password_hasher().check_needs_rehash(
+        user.password_hash
+    ):
         user.password_hash = hash_password(password)
 
     session.execute(
@@ -242,6 +296,7 @@ def login(
             | (AuthSession.absolute_expires_at <= now)
         )
     )
+
     active_sessions = list(
         session.scalars(
             select(AuthSession)
@@ -255,6 +310,7 @@ def login(
             .order_by(AuthSession.created_at)
         )
     )
+
     if len(active_sessions) >= settings.session_max_per_identity:
         record_audit_event(
             session,
@@ -265,6 +321,7 @@ def login(
             actor_user_id=user.id,
         )
         session.commit()
+
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="The active session limit has been reached",
@@ -272,6 +329,7 @@ def login(
 
     raw_session_token = new_token()
     raw_csrf_token = new_token()
+
     auth_session = AuthSession(
         tenant_id=tenant.id,
         user_id=user.id,
@@ -281,7 +339,9 @@ def login(
         last_activity_at=now,
         absolute_expires_at=now + timedelta(hours=settings.session_absolute_hours),
     )
+
     session.add(auth_session)
+
     record_audit_event(
         session,
         request,
@@ -290,8 +350,16 @@ def login(
         tenant_id=tenant.id,
         actor_user_id=user.id,
     )
+
     session.commit()
-    _set_auth_cookies(response, settings, raw_session_token, raw_csrf_token)
+
+    _set_auth_cookies(
+        response,
+        settings,
+        raw_session_token,
+        raw_csrf_token,
+    )
+
     return LoginResponse(
         user_id=str(user.id),
         name=user.name,
@@ -312,6 +380,7 @@ def get_session(
         principal.membership.user_id,
         principal.membership.role_code,
     )
+
     return SessionResponse(
         user_id=str(principal.user.id),
         name=principal.user.name,
@@ -340,6 +409,7 @@ def logout(
 ) -> None:
     now = utc_now()
     principal.auth_session.revoked_at = now
+
     record_audit_event(
         session,
         request,
@@ -349,6 +419,7 @@ def logout(
         actor_user_id=principal.user.id,
         location_id=principal.auth_session.current_location_id,
     )
+
     session.commit()
     _clear_auth_cookies(response, request.app.state.settings)
 
@@ -369,6 +440,7 @@ def select_location(
         principal.membership.role_code,
         location_id,
     )
+
     if location is None:
         record_audit_event(
             session,
@@ -379,12 +451,14 @@ def select_location(
             actor_user_id=principal.user.id,
         )
         session.commit()
+
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Location not found",
         )
 
     principal.auth_session.current_location_id = location.id
+
     record_audit_event(
         session,
         request,
@@ -394,13 +468,16 @@ def select_location(
         actor_user_id=principal.user.id,
         location_id=location.id,
     )
+
     session.commit()
+
     locations = accessible_locations(
         session,
         principal.membership.tenant_id,
         principal.membership.user_id,
         principal.membership.role_code,
     )
+
     return SessionResponse(
         user_id=str(principal.user.id),
         name=principal.user.name,
@@ -423,22 +500,40 @@ def accept_invite(
     session: Session = Depends(get_db_session),
 ) -> None:
     ensure_allowed_origin(request)
+
     now = utc_now()
-    token, user, membership = _consume_token(session, body.token, "invite", now)
+    token, user, membership = _consume_token(
+        session,
+        body.token,
+        "invite",
+        now,
+    )
+
     if user.account_status == "disabled" or membership.membership_status != "invited":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invite is not active")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invite is not active",
+        )
+
     if user.password_hash is None:
         if body.password is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="A new password is required",
             )
+
         user.password_hash = hash_password(body.password.get_secret_value())
         user.account_status = "active"
+
     elif user.account_status != "active":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account is not active")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account is not active",
+        )
+
     membership.membership_status = "active"
     token.consumed_at = now
+
     record_audit_event(
         session,
         request,
@@ -447,6 +542,7 @@ def accept_invite(
         tenant_id=membership.tenant_id,
         actor_user_id=user.id,
     )
+
     session.commit()
 
 
@@ -457,13 +553,26 @@ def complete_password_reset(
     session: Session = Depends(get_db_session),
 ) -> None:
     ensure_allowed_origin(request)
+
     now = utc_now()
-    token, user, membership = _consume_token(session, body.token, "password_reset", now)
+    token, user, membership = _consume_token(
+        session,
+        body.token,
+        "password_reset",
+        now,
+    )
+
     if user.account_status != "active" or membership.membership_status != "active":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reset is not active")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reset is not active",
+        )
+
     user.password_hash = hash_password(body.password.get_secret_value())
     token.consumed_at = now
+
     revoke_user_sessions(session, user.id, now)
+
     session.execute(
         update(IdentityToken)
         .where(
@@ -472,6 +581,7 @@ def complete_password_reset(
         )
         .values(consumed_at=now)
     )
+
     record_audit_event(
         session,
         request,
@@ -480,4 +590,5 @@ def complete_password_reset(
         tenant_id=membership.tenant_id,
         actor_user_id=user.id,
     )
+
     session.commit()

@@ -11,6 +11,7 @@ from pos_api.config import Settings, get_settings
 from pos_api.db.engine import create_database_engine
 from pos_api.db.session import create_session_factory
 from pos_api.logging_config import configure_logging
+from pos_api.routers.accounting import router as accounting_router
 from pos_api.routers.audit import router as audit_router
 from pos_api.routers.auth import router as auth_router
 from pos_api.routers.catalog import router as catalog_router
@@ -84,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(users_router)
     application.include_router(roles_router)
     application.include_router(audit_router)
+    application.include_router(accounting_router)
     return application
 
 

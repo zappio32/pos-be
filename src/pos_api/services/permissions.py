@@ -23,6 +23,10 @@ OWNER_PERMISSIONS = frozenset(
         "sales.manage",
         "sales.approve",
         "sales.cancel",
+        "accounting.read",
+        "accounting.manage",
+        "accounting.post",
+        "accounting.cancel",
     }
 )
 
@@ -30,6 +34,13 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {code: frozenset() for code, _ in 
 ROLE_PERMISSIONS.update(
     {
         "owner": OWNER_PERMISSIONS,
+        "accountant": frozenset(
+            {
+                "accounting.read",
+                "accounting.manage",
+                "accounting.post",
+            }
+        ),
         "admin": frozenset(
             {
                 "users.read",
@@ -49,8 +60,13 @@ ROLE_PERMISSIONS.update(
                 "sales.manage",
                 "sales.approve",
                 "sales.cancel",
+                "accounting.read",
+                "accounting.manage",
+                "accounting.post",
+                "accounting.cancel",
             }
         ),
+        "cashier": frozenset({"sales.read", "sales.manage"}),
         "store_manager": frozenset(
             {
                 "products.read",
@@ -67,10 +83,14 @@ ROLE_PERMISSIONS.update(
                 "sales.manage",
                 "sales.approve",
                 "sales.cancel",
+                "accounting.read",
+                "accounting.manage",
+                "accounting.post",
             }
         ),
-        "auditor": frozenset({"users.read", "audit.read"}),
-        "internal_auditor": frozenset({"users.read", "audit.read"}),
+        "auditor": frozenset({"users.read", "audit.read", "accounting.read"}),
+        "internal_auditor": frozenset({"users.read", "audit.read", "accounting.read"}),
+        "sales_executive": frozenset({"sales.read", "sales.manage"}),
     }
 )
 

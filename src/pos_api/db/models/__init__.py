@@ -1,3 +1,11 @@
+from pos_api.db.models.accounting import (
+    AccountingAccount,
+    AccountingPeriod,
+    CustomerReceipt,
+    CustomerReceiptAllocation,
+    JournalEntry,
+    JournalEntryLine,
+)
 from pos_api.db.models.catalog import (
     Product,
     ProductBrand,
@@ -24,6 +32,11 @@ from pos_api.db.models.purchasing import (
 )
 from pos_api.db.models.sales import (
     Customer,
+    SalesDelivery,
+    SalesDeliveryLine,
+    SalesInvoice,
+    SalesInvoiceDelivery,
+    SalesInvoiceLine,
     SalesOrder,
     SalesOrderLine,
     SalesQuotation,
@@ -31,6 +44,12 @@ from pos_api.db.models.sales import (
 )
 
 __all__ = [
+    "AccountingAccount",
+    "AccountingPeriod",
+    "JournalEntry",
+    "JournalEntryLine",
+    "CustomerReceipt",
+    "CustomerReceiptAllocation",
     "AuthSession",
     "BUILT_IN_ROLE_CODES",
     "BUILT_IN_ROLES",
@@ -50,6 +69,11 @@ __all__ = [
     "PurchaseOrderItem",
     "Supplier",
     "Customer",
+    "SalesDelivery",
+    "SalesDeliveryLine",
+    "SalesInvoice",
+    "SalesInvoiceDelivery",
+    "SalesInvoiceLine",
     "SalesQuotation",
     "SalesQuotationLine",
     "SalesOrder",
