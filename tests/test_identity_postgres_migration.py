@@ -51,6 +51,7 @@ RECEIPT_TABLES = {
     "customer_receipt",
     "customer_receipt_allocation",
 }
+HR_TABLES = {"hr_department", "hr_designation", "hr_employee"}
 pytestmark = pytest.mark.skipif(
     not TEST_DATABASE_URL,
     reason="Set TEST_DATABASE_URL to the approved disposable PostgreSQL database.",
@@ -131,6 +132,7 @@ def test_identity_migration_creates_expected_schema_and_builtin_role_catalog(
         }
         assert ACCOUNTING_TABLES.issubset(inspector.get_table_names())
         assert RECEIPT_TABLES.issubset(inspector.get_table_names())
+        assert HR_TABLES.issubset(inspector.get_table_names())
         assert "uq_tenant_membership_user_identifier_ci" in {
             index["name"] for index in inspector.get_indexes("tenant_membership")
         }

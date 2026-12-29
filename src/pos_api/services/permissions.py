@@ -27,6 +27,8 @@ OWNER_PERMISSIONS = frozenset(
         "accounting.manage",
         "accounting.post",
         "accounting.cancel",
+        "employees.read",
+        "employees.manage",
     }
 )
 
@@ -64,6 +66,8 @@ ROLE_PERMISSIONS.update(
                 "accounting.manage",
                 "accounting.post",
                 "accounting.cancel",
+                "employees.read",
+                "employees.manage",
             }
         ),
         "cashier": frozenset({"sales.read", "sales.manage"}),
@@ -91,6 +95,8 @@ ROLE_PERMISSIONS.update(
         "auditor": frozenset({"users.read", "audit.read", "accounting.read"}),
         "internal_auditor": frozenset({"users.read", "audit.read", "accounting.read"}),
         "sales_executive": frozenset({"sales.read", "sales.manage"}),
+        "hr_manager": frozenset({"employees.read", "employees.manage"}),
+        "hr_officer": frozenset({"employees.read", "employees.manage"}),
     }
 )
 

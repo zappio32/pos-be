@@ -486,6 +486,8 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "accounting.manage",
         "accounting.post",
         "accounting.cancel",
+        "employees.read",
+        "employees.manage",
     }
     assert ROLE_PERMISSIONS["admin"] == {
         "users.read",
@@ -509,6 +511,8 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "accounting.manage",
         "accounting.post",
         "accounting.cancel",
+        "employees.read",
+        "employees.manage",
     }
     assert ROLE_PERMISSIONS["accountant"] == {
         "accounting.read",
@@ -546,6 +550,8 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
         "accounting.read",
     }
     assert ROLE_PERMISSIONS["sales_executive"] == {"sales.read", "sales.manage"}
+    assert ROLE_PERMISSIONS["hr_manager"] == {"employees.read", "employees.manage"}
+    assert ROLE_PERMISSIONS["hr_officer"] == {"employees.read", "employees.manage"}
     assert all(
         not permissions
         for role, permissions in ROLE_PERMISSIONS.items()
@@ -558,6 +564,8 @@ def test_role_permissions_match_the_approved_allowlists() -> None:
             "auditor",
             "internal_auditor",
             "sales_executive",
+            "hr_manager",
+            "hr_officer",
         }
     )
 

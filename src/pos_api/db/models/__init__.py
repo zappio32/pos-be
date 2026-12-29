@@ -12,6 +12,7 @@ from pos_api.db.models.catalog import (
     ProductCategory,
     ProductUnit,
 )
+from pos_api.db.models.employee import Employee
 from pos_api.db.models.identity import (
     BUILT_IN_ROLE_CODES,
     BUILT_IN_ROLES,
@@ -25,6 +26,7 @@ from pos_api.db.models.identity import (
     TenantMembership,
     UserAccount,
 )
+from pos_api.db.models.organization import HRDepartment, HRDesignation
 from pos_api.db.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
@@ -44,6 +46,9 @@ from pos_api.db.models.sales import (
 )
 
 __all__ = [
+    "HRDepartment",
+    "HRDesignation",
+    "Employee",
     "AccountingAccount",
     "AccountingPeriod",
     "JournalEntry",
