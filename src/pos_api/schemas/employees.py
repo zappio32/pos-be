@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints, field_validator
@@ -10,6 +10,8 @@ EmployeeName = Annotated[
 ]
 OptionalText = Annotated[str, StringConstraints(strip_whitespace=True)]
 RoutingCode = Annotated[str, StringConstraints(pattern=r"^\d{9}$")]
+EmployeeStatus = Literal["Joining", "Active", "Left"]
+EmployeeReason = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
 
 
 class EmployeeCreate(BaseModel):
@@ -66,6 +68,7 @@ class EmployeeResponse(BaseModel):
 
     id: UUID
     full_name: str
+    status: EmployeeStatus | None
     created_at: datetime
     updated_at: datetime
 
@@ -76,6 +79,7 @@ class EmployeeListItem(BaseModel):
     designation_name: str | None
     department_name: str | None
     work_location_name: str | None
+    status: EmployeeStatus | None
     joining_date: date | None
 
 
@@ -86,7 +90,10 @@ class EmployeeDetailResponse(BaseModel):
     designation_name: str | None
     department_name: str | None
     work_location_name: str | None
+    status: EmployeeStatus | None
     joining_date: date | None
+    leaving_date: date | None
+    leaving_reason: str | None = None
     mobile: str | None
     work_email: str | None
     employer_registration: str | None
@@ -123,6 +130,31 @@ class EmployeeListResponse(BaseModel):
     offset: int
     limit: int
     total: int
+
+
+class EmployeeJoinInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    first_working_day: date
+
+
+class EmployeeLeavingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    last_working_day: date
+    reason: EmployeeReason
+
+
+class EmployeeHistoryEvent(BaseModel):
+    id: UUID
+    event_type: str
+    actor_name: str | None
+    created_at: datetime
+    details: dict[str, object] | None
+
+
+class EmployeeHistoryResponse(BaseModel):
+    items: list[EmployeeHistoryEvent]
 
 
 class EmployeeReference(BaseModel):

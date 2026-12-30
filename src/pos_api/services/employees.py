@@ -1,7 +1,8 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from pos_api.db.models import (
@@ -10,6 +11,7 @@ from pos_api.db.models import (
     HRDepartment,
     HRDesignation,
     MembershipLocation,
+    SecurityAuditEvent,
     TenantMembership,
     UserAccount,
 )
@@ -17,11 +19,14 @@ from pos_api.dependencies import Principal
 from pos_api.schemas.employees import (
     EmployeeCreate,
     EmployeeDetailResponse,
+    EmployeeHistoryEvent,
+    EmployeeHistoryResponse,
     EmployeeListItem,
     EmployeeListResponse,
     EmployeeLoginReference,
     EmployeeOptions,
     EmployeeReference,
+    EmployeeStatus,
     EmployeeUpdate,
 )
 from pos_api.services.identity import allowed_location_ids
@@ -150,6 +155,7 @@ def create_employee(
 
     employee = Employee(
         tenant_id=tenant_id,
+        status="Joining",
         **values.model_dump(),
     )
     session.add(employee)
@@ -175,7 +181,7 @@ def update_employee(
         conditions.append(
             or_(Employee.work_location_id.in_(allowed_ids), Employee.work_location_id.is_(None))
         )
-    employee = session.scalar(select(Employee).where(*conditions))
+    employee = session.scalar(select(Employee).where(*conditions).with_for_update())
     if employee is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -242,11 +248,83 @@ def update_employee(
     return employee
 
 
+def _get_employee_in_scope(
+    session: Session,
+    principal: Principal,
+    employee_id: UUID,
+    *,
+    lock: bool = False,
+) -> Employee:
+    conditions = [
+        Employee.tenant_id == principal.tenant.id,
+        Employee.id == employee_id,
+    ]
+    allowed_ids = allowed_location_ids(
+        session,
+        principal.tenant.id,
+        principal.user.id,
+        principal.membership.role_code,
+    )
+    if allowed_ids is not None:
+        conditions.append(
+            or_(Employee.work_location_id.in_(allowed_ids), Employee.work_location_id.is_(None))
+        )
+    query = select(Employee).where(*conditions)
+    if lock:
+        query = query.with_for_update()
+    employee = session.scalar(query)
+    if employee is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Employee not found",
+        )
+    return employee
+
+
+def mark_employee_joined(
+    session: Session,
+    principal: Principal,
+    employee_id: UUID,
+    first_working_day: date,
+) -> Employee:
+    employee = _get_employee_in_scope(session, principal, employee_id, lock=True)
+    if employee.status != "Joining":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only employees with Joining status can be marked as joined",
+        )
+    employee.status = "Active"
+    employee.joining_date = first_working_day
+    session.flush()
+    return employee
+
+
+def record_employee_leaving(
+    session: Session,
+    principal: Principal,
+    employee_id: UUID,
+    last_working_day: date,
+    reason: str,
+) -> Employee:
+    employee = _get_employee_in_scope(session, principal, employee_id, lock=True)
+    if employee.status not in ("Joining", "Active"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only Joining or Active employees can be recorded as leaving",
+        )
+    employee.status = "Left"
+    employee.leaving_date = last_working_day
+    employee.leaving_reason = reason
+    session.flush()
+    return employee
+
+
 def list_employees(
     session: Session,
     principal: Principal,
     *,
     search: str | None,
+    show: str | None,
     offset: int,
     limit: int,
 ) -> EmployeeListResponse:
@@ -263,6 +341,20 @@ def list_employees(
         )
     if search:
         conditions.append(Employee.full_name.ilike(f"%{search.strip()}%"))
+    status_by_filter: dict[str, EmployeeStatus] = {
+        "ONBOARDING": "Joining",
+        "ACTIVE": "Active",
+        "LEFT": "Left",
+    }
+    if show == "current":
+        conditions.append(
+            or_(
+                Employee.status.in_(("Joining", "Active")),
+                Employee.status.is_(None),
+            )
+        )
+    elif show in status_by_filter:
+        conditions.append(Employee.status == status_by_filter[show])
 
     total = session.scalar(
         select(func.count()).select_from(Employee).where(*conditions)
@@ -302,6 +394,7 @@ def list_employees(
                 designation_name=designation_name,
                 department_name=department_name,
                 work_location_name=location_name,
+                status=employee.status,
                 joining_date=employee.joining_date,
             )
             for employee, designation_name, department_name, location_name in rows
@@ -379,7 +472,9 @@ def get_employee(
         "designation_name": designation_name,
         "department_name": department_name,
         "work_location_name": location_name,
+        "status": employee.status,
         "joining_date": employee.joining_date,
+        "leaving_date": employee.leaving_date,
         "mobile": employee.mobile,
         "work_email": employee.work_email,
         "employer_registration": employee.employer_registration,
@@ -390,6 +485,7 @@ def get_employee(
     if has_permission(principal.membership.role_code, "employees.manage"):
         result.update(
             {
+                "leaving_reason": employee.leaving_reason,
                 "login_user_id": employee.login_user_id,
                 "work_location_id": employee.work_location_id,
                 "designation_id": employee.designation_id,
@@ -421,6 +517,50 @@ def get_employee(
             }
         )
     return EmployeeDetailResponse(**result)
+
+
+def list_employee_history(
+    session: Session,
+    principal: Principal,
+    employee_id: UUID,
+) -> EmployeeHistoryResponse:
+    _get_employee_in_scope(session, principal, employee_id)
+    allowed_ids = allowed_location_ids(
+        session,
+        principal.tenant.id,
+        principal.user.id,
+        principal.membership.role_code,
+    )
+    conditions = [
+        SecurityAuditEvent.tenant_id == principal.tenant.id,
+        SecurityAuditEvent.target_employee_id == employee_id,
+        SecurityAuditEvent.result == "success",
+    ]
+    if allowed_ids is not None:
+        conditions.append(
+            or_(
+                SecurityAuditEvent.location_id.in_(allowed_ids),
+                SecurityAuditEvent.location_id.is_(None),
+            )
+        )
+    rows = session.execute(
+        select(SecurityAuditEvent, UserAccount.name)
+        .outerjoin(UserAccount, UserAccount.id == SecurityAuditEvent.actor_user_id)
+        .where(*conditions)
+        .order_by(desc(SecurityAuditEvent.created_at), desc(SecurityAuditEvent.id))
+    )
+    return EmployeeHistoryResponse(
+        items=[
+            EmployeeHistoryEvent(
+                id=event.id,
+                event_type=event.action,
+                actor_name=actor_name,
+                created_at=event.created_at,
+                details=event.details,
+            )
+            for event, actor_name in rows
+        ]
+    )
 
 
 def employee_options(session: Session, principal: Principal) -> EmployeeOptions:

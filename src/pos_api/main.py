@@ -18,6 +18,8 @@ from pos_api.routers.catalog import router as catalog_router
 from pos_api.routers.company import router as company_router
 from pos_api.routers.employees import router as employees_router
 from pos_api.routers.health import router as health_router
+from pos_api.routers.hr_analytics import router as hr_analytics_router
+from pos_api.routers.hr_modules import router as hr_modules_router
 from pos_api.routers.locations import router as locations_router
 from pos_api.routers.purchasing import router as purchasing_router
 from pos_api.routers.roles import router as roles_router
@@ -88,6 +90,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(audit_router)
     application.include_router(accounting_router)
     application.include_router(employees_router)
+    application.include_router(hr_analytics_router)
+    application.include_router(hr_modules_router)
     return application
 
 

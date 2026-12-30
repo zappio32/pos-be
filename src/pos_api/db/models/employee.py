@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -24,6 +25,10 @@ class Employee(Base):
     __tablename__ = "hr_employee"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
+        CheckConstraint(
+            "status IS NULL OR status IN ('Joining', 'Active', 'Left')",
+            name="ck_hr_employee_status",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "login_user_id"],
             ["tenant_membership.tenant_id", "tenant_membership.user_id"],
@@ -56,6 +61,7 @@ class Employee(Base):
         ),
         Index("ix_hr_employee_tenant_name", "tenant_id", "full_name"),
         Index("ix_hr_employee_tenant_location", "tenant_id", "work_location_id"),
+        Index("ix_hr_employee_tenant_status", "tenant_id", "status"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -70,7 +76,10 @@ class Employee(Base):
     designation_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     department_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     reports_to_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    status: Mapped[str | None] = mapped_column(String(20))
     joining_date: Mapped[date | None] = mapped_column(Date)
+    leaving_date: Mapped[date | None] = mapped_column(Date)
+    leaving_reason: Mapped[str | None] = mapped_column(Text)
     mobile: Mapped[str | None] = mapped_column(String(50))
     work_email: Mapped[str | None] = mapped_column(Text)
     nationality: Mapped[str | None] = mapped_column(Text)

@@ -211,6 +211,7 @@ async def test_employee_creation_retrieval_and_duplicate_name_behavior(api_state
         assert response.status_code == 201, response.text
         employee_id = response.json()["id"]
         assert response.json()["full_name"] == "Jordan Lee"
+        assert response.json()["status"] == "Joining"
         assert "iban" not in response.json()
         assert "bank_routing_code" not in response.json()
 
@@ -243,12 +244,21 @@ async def test_employee_creation_retrieval_and_duplicate_name_behavior(api_state
         )
         assert filtered_by_legacy_query.status_code == 200
         assert filtered_by_legacy_query.json()["total"] == 2
-        unavailable_status_filter = await client.get(
+        onboarding_filter = await client.get(
             "/api/v1/employees",
             params={"show": "ONBOARDING"},
         )
-        assert unavailable_status_filter.status_code == 422
-        assert "lifecycle status is not stored" in unavailable_status_filter.json()["detail"]
+        current_filter = await client.get(
+            "/api/v1/employees",
+            params={"show": "current"},
+        )
+        all_filter = await client.get("/api/v1/employees", params={"show": "all"})
+        assert onboarding_filter.status_code == 200
+        assert onboarding_filter.json()["total"] == 2
+        assert current_filter.status_code == 200
+        assert current_filter.json()["total"] == 2
+        assert all_filter.status_code == 200
+        assert all_filter.json()["total"] == 2
         persisted_summary = next(
             item for item in listed.json()["items"] if item["department_name"] is not None
         )
@@ -332,8 +342,20 @@ async def test_employee_update_rejects_invalid_relationships_and_null_name(api_s
             json={"full_name": None},
             headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
         )
+        employee_number_update = await client.patch(
+            f"/api/v1/employees/{employee_id}",
+            json={"employee_number": "EMP-00002"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        status_update = await client.patch(
+            f"/api/v1/employees/{employee_id}",
+            json={"status": "Left"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
         assert wrong_department.status_code == 422
         assert null_name.status_code == 422
+        assert employee_number_update.status_code == 422
+        assert status_update.status_code == 422
 
 
 @pytest.mark.anyio
@@ -357,13 +379,23 @@ async def test_employee_detail_obeys_tenant_and_location_scope(api_state) -> Non
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as hr:
         csrf = await login(hr, tenant="tenant-a", user="hr.manager")
         outside_location = await hr.get(f"/api/v1/employees/{employee_id}")
+        outside_location_history = await hr.get(
+            f"/api/v1/employees/{employee_id}/history"
+        )
         assert outside_location.status_code == 404
+        assert outside_location_history.status_code == 404
         outside_location_update = await hr.patch(
             f"/api/v1/employees/{employee_id}",
             json={"full_name": "Should not update"},
             headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
         )
+        outside_location_leaving = await hr.post(
+            f"/api/v1/employees/{employee_id}/record-leaving",
+            json={"last_working_day": "2026-12-30", "reason": "Not in scope"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
         assert outside_location_update.status_code == 404
+        assert outside_location_leaving.status_code == 404
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -372,7 +404,11 @@ async def test_employee_detail_obeys_tenant_and_location_scope(api_state) -> Non
         other_tenant_response = await other_tenant.get(
             f"/api/v1/employees/{employee_id}"
         )
+        other_tenant_history = await other_tenant.get(
+            f"/api/v1/employees/{employee_id}/history"
+        )
         assert other_tenant_response.status_code == 404
+        assert other_tenant_history.status_code == 404
         other_tenant_update = await other_tenant.patch(
             f"/api/v1/employees/{employee_id}",
             json={"full_name": "Should not update"},
@@ -400,7 +436,13 @@ async def test_employee_salary_fields_require_pay_permission(api_state) -> None:
             headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
         )
         assert created.status_code == 201
-        assert set(created.json()) == {"id", "full_name", "created_at", "updated_at"}
+        assert set(created.json()) == {
+            "id",
+            "full_name",
+            "status",
+            "created_at",
+            "updated_at",
+        }
         denied_update = await client.patch(
             f"/api/v1/employees/{created.json()['id']}",
             json={"iban": "AE123456"},
@@ -501,6 +543,10 @@ async def test_employee_routes_enforce_authentication_and_location_scope(api_sta
         assert (
             await client.get(f"/api/v1/employees/{ids['owner_a']}")
         ).status_code == 403
+        denied_history = await client.get(
+            f"/api/v1/employees/{ids['owner_a']}/history"
+        )
+        assert denied_history.status_code == 403
         denied_update = await client.patch(
             f"/api/v1/employees/{ids['owner_a']}",
             json={"full_name": "Unauthorized"},
@@ -512,7 +558,13 @@ async def test_employee_routes_enforce_authentication_and_location_scope(api_sta
             json={"full_name": "Unauthorized Employee"},
             headers={"Origin": ORIGIN, "X-CSRF-Token": cashier_csrf},
         )
+        denied_lifecycle = await client.post(
+            f"/api/v1/employees/{ids['owner_a']}/mark-as-joined",
+            json={"first_working_day": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": cashier_csrf},
+        )
         assert denied_create.status_code == 403
+        assert denied_lifecycle.status_code == 403
 
         csrf = await login(client, tenant="tenant-a", user="hr.manager")
         options = await client.get("/api/v1/employees/options")
@@ -561,3 +613,273 @@ async def test_employee_routes_enforce_authentication_and_location_scope(api_sta
         assert {item["full_name"] for item in listed.json()["items"]} == {
             "HR Created Employee"
         }
+
+
+@pytest.mark.anyio
+async def test_employee_lifecycle_transitions_and_history_are_persisted(api_state) -> None:
+    app, ids = api_state
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        csrf = await login(client, tenant="tenant-a", user="owner")
+        created = await client.post(
+            "/api/v1/employees",
+            json={
+                "full_name": "Lifecycle Employee",
+                "login_user_id": str(ids["owner_a"]),
+                "work_location_id": str(ids["location_a"]),
+            },
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert created.status_code == 201
+        employee_id = created.json()["id"]
+        assert created.json()["status"] == "Joining"
+
+        missing_join_date = await client.post(
+            f"/api/v1/employees/{employee_id}/mark-as-joined",
+            json={},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        invalid_join_date = await client.post(
+            f"/api/v1/employees/{employee_id}/mark-as-joined",
+            json={"first_working_day": "not-a-date"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert missing_join_date.status_code == 422
+        assert invalid_join_date.status_code == 422
+
+        joined = await client.post(
+            f"/api/v1/employees/{employee_id}/mark-as-joined",
+            json={"first_working_day": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["status"] == "Active"
+        assert joined.json()["joining_date"] == "2026-12-30"
+
+        duplicate_join = await client.post(
+            f"/api/v1/employees/{employee_id}/mark-as-joined",
+            json={"first_working_day": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert duplicate_join.status_code == 409
+
+        missing_reason = await client.post(
+            f"/api/v1/employees/{employee_id}/record-leaving",
+            json={"last_working_day": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        blank_reason = await client.post(
+            f"/api/v1/employees/{employee_id}/record-leaving",
+            json={"last_working_day": "2026-12-30", "reason": "   "},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert missing_reason.status_code == 422
+        assert blank_reason.status_code == 422
+
+        left = await client.post(
+            f"/api/v1/employees/{employee_id}/record-leaving",
+            json={"last_working_day": "2026-12-31", "reason": "Resigned"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert left.status_code == 200, left.text
+        assert left.json()["status"] == "Left"
+        assert left.json()["leaving_date"] == "2026-12-31"
+        assert left.json()["leaving_reason"] == "Resigned"
+
+        active_employee = await client.post(
+            "/api/v1/employees",
+            json={"full_name": "Active Employee"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        joining_employee = await client.post(
+            "/api/v1/employees",
+            json={"full_name": "Joining Employee"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert active_employee.status_code == 201
+        assert joining_employee.status_code == 201
+        joining_to_left_employee = await client.post(
+            "/api/v1/employees",
+            json={"full_name": "Joining to Left Employee"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert joining_to_left_employee.status_code == 201
+        marked_active = await client.post(
+            f"/api/v1/employees/{active_employee.json()['id']}/mark-as-joined",
+            json={"first_working_day": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert marked_active.status_code == 200
+        active_to_left = await client.post(
+            f"/api/v1/employees/{active_employee.json()['id']}/record-leaving",
+            json={"last_working_day": "2026-12-31", "reason": "Resigned"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        joining_to_left = await client.post(
+            f"/api/v1/employees/{joining_to_left_employee.json()['id']}/record-leaving",
+            json={"last_working_day": "2026-12-31", "reason": "Offer withdrawn"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert active_to_left.status_code == 200
+        assert joining_to_left.status_code == 200
+        assert active_to_left.json()["status"] == "Left"
+        assert joining_to_left.json()["status"] == "Left"
+
+        with app.state.session_factory() as session:
+            session.add(
+                Employee(
+                    tenant_id=ids["tenant_a"],
+                    full_name="Legacy Employee",
+                )
+            )
+            session.commit()
+
+        left_filter = await client.get("/api/v1/employees", params={"show": "LEFT"})
+        active_filter = await client.get("/api/v1/employees", params={"show": "ACTIVE"})
+        joining_filter = await client.get("/api/v1/employees", params={"show": "ONBOARDING"})
+        current_filter = await client.get("/api/v1/employees", params={"show": "current"})
+        all_filter = await client.get("/api/v1/employees", params={"show": "all"})
+        assert left_filter.json()["total"] == 3
+        assert active_filter.json()["total"] == 0
+        assert joining_filter.json()["total"] == 1
+        assert current_filter.json()["total"] == 2
+        assert all_filter.json()["total"] == 5
+
+        duplicate_leaving = await client.post(
+            f"/api/v1/employees/{employee_id}/record-leaving",
+            json={"last_working_day": "2026-12-31", "reason": "Again"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert duplicate_leaving.status_code == 409
+        history = await client.get(f"/api/v1/employees/{employee_id}/history")
+        assert history.status_code == 200
+        event_types = {event["event_type"] for event in history.json()["items"]}
+        assert event_types == {
+            "employee.create",
+            "employee.login_linked",
+            "employee.joined",
+            "employee.left",
+        }
+        assert all(event["actor_name"] == "Tenant A Owner" for event in history.json()["items"])
+
+    with app.state.session_factory() as session:
+        persisted = session.get(Employee, UUID(employee_id))
+        assert persisted is not None
+        assert persisted.status == "Left"
+        assert persisted.joining_date.isoformat() == "2026-12-30"
+        assert persisted.leaving_date.isoformat() == "2026-12-31"
+        assert persisted.leaving_reason == "Resigned"
+        history_count = session.scalar(
+            select(func.count())
+            .select_from(SecurityAuditEvent)
+            .where(SecurityAuditEvent.target_employee_id == UUID(employee_id))
+        )
+        assert history_count == 4
+
+
+@pytest.mark.anyio
+async def test_hr_analytics_requires_employee_read_permission(api_state) -> None:
+    app, _ = api_state
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        unauthorized = await client.get("/api/v1/hr-analytics/headcount")
+        assert unauthorized.status_code == 401
+
+        csrf = await login(client, tenant="tenant-a", user="cashier")
+        denied = await client.get(
+            "/api/v1/hr-analytics/headcount",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert denied.status_code == 403
+
+        csrf = await login(client, tenant="tenant-a", user="hr.manager")
+        allowed = await client.get(
+            "/api/v1/hr-analytics/headcount",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["category"] == "headcount"
+
+
+@pytest.mark.anyio
+async def test_hr_source_module_crud_and_recruitment_analytics(api_state) -> None:
+    app, ids = api_state
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        csrf = await login(client, tenant="tenant-a", user="hr.manager")
+        requisition = await client.post(
+            "/api/v1/hr/recruitment/requisitions",
+            json={"title": "Sales Analyst", "people_needed": 2},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert requisition.status_code == 201, requisition.text
+        requisition_id = requisition.json()["id"]
+
+        candidate = await client.post(
+            "/api/v1/hr/recruitment/candidates",
+            json={"full_name": "Sam Candidate", "email": "sam@example.test"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert candidate.status_code == 201, candidate.text
+        candidate_id = candidate.json()["id"]
+
+        application = await client.post(
+            "/api/v1/hr/recruitment/applications",
+            json={
+                "requisition_id": requisition_id,
+                "candidate_id": candidate_id,
+                "applied_at": "2026-12-30",
+                "status": "Applied",
+            },
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert application.status_code == 201, application.text
+        application_id = application.json()["id"]
+
+        screening = await client.patch(
+            f"/api/v1/hr/recruitment/applications/{application_id}",
+            json={"status": "Screening"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert screening.status_code == 200
+
+        analytics = await client.get(
+            "/api/v1/hr-analytics/recruitment",
+            params={"from_date": "2026-12-01", "to_date": "2026-12-30"},
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert analytics.status_code == 200, analytics.text
+        assert analytics.json()["available"] is True
+        assert analytics.json()["kpis"][1]["value"] == 1
+
+        deleted = await client.delete(
+            f"/api/v1/hr/recruitment/requisitions/{requisition_id}",
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert deleted.status_code == 204
+
+
+@pytest.mark.anyio
+async def test_hr_source_module_crud_respects_location_scope(api_state) -> None:
+    app, ids = api_state
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        owner_csrf = await login(client, tenant="tenant-a", user="owner")
+        created = await client.post(
+            "/api/v1/employees",
+            json={
+                "full_name": "Outside Analytics Employee",
+                "work_location_id": str(ids["other_location_a"]),
+            },
+            headers={"Origin": ORIGIN, "X-CSRF-Token": owner_csrf},
+        )
+        assert created.status_code == 201
+        outside_employee_id = created.json()["id"]
+
+        csrf = await login(client, tenant="tenant-a", user="hr.manager")
+        outside = await client.post(
+            "/api/v1/hr/attendance",
+            json={
+                "employee_id": outside_employee_id,
+                "attendance_date": "2026-12-30",
+                "status": "Present",
+            },
+            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf},
+        )
+        assert outside.status_code == 403

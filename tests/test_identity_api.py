@@ -156,7 +156,7 @@ async def login(client: AsyncClient, *, tenant: str = "tenant-a", user: str = "o
 
 @pytest.mark.anyio
 async def test_login_session_csrf_logout_and_secret_fields(api_state) -> None:
-    app, _ = api_state
+    app, ids = api_state
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
@@ -193,6 +193,21 @@ async def test_login_session_csrf_logout_and_secret_fields(api_state) -> None:
         assert current.status_code == 200
         assert current.json()["role_code"] == "owner"
         assert "users.manage" in current.json()["permissions"]
+
+        with app.state.session_factory() as session:
+            login_event = session.scalar(
+                select(SecurityAuditEvent)
+                .where(
+                    SecurityAuditEvent.tenant_id == ids["tenant_a"],
+                    SecurityAuditEvent.actor_user_id == ids["owner"],
+                    SecurityAuditEvent.action == "auth.login",
+                    SecurityAuditEvent.result == "success",
+                    SecurityAuditEvent.target_employee_id.is_(None),
+                )
+                .order_by(SecurityAuditEvent.created_at.desc())
+            )
+            assert login_event is not None
+            assert login_event.details is None
 
         rejected_logout = await client.post(
             "/api/v1/auth/logout",

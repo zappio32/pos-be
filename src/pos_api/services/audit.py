@@ -18,18 +18,22 @@ def record_audit_event(
     tenant_id: UUID | None = None,
     actor_user_id: UUID | None = None,
     target_user_id: UUID | None = None,
+    target_employee_id: UUID | None = None,
     location_id: UUID | None = None,
+    details: dict[str, object] | None = None,
 ) -> SecurityAuditEvent:
     client = request.client
     event = SecurityAuditEvent(
         actor_user_id=actor_user_id,
         target_user_id=target_user_id,
+        target_employee_id=target_employee_id,
         tenant_id=tenant_id,
         location_id=location_id,
         action=action,
         result=result,
         request_id=request.state.request_id,
         source_ip=client.host if client is not None else None,
+        details=details,
     )
     session.add(event)
     return event

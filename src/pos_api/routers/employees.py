@@ -15,6 +15,9 @@ from pos_api.dependencies import (
 from pos_api.schemas.employees import (
     EmployeeCreate,
     EmployeeDetailResponse,
+    EmployeeHistoryResponse,
+    EmployeeJoinInput,
+    EmployeeLeavingInput,
     EmployeeListResponse,
     EmployeeOptions,
     EmployeeResponse,
@@ -25,7 +28,10 @@ from pos_api.services.employees import (
     create_employee,
     employee_options,
     get_employee,
+    list_employee_history,
     list_employees,
+    mark_employee_joined,
+    record_employee_leaving,
     update_employee,
 )
 from pos_api.services.permissions import has_permission
@@ -83,17 +89,11 @@ def get_employees(
         pattern="^(current|ONBOARDING|ACTIVE|LEFT|all)$",
     ),
 ) -> EmployeeListResponse:
-    if show is not None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                "Employee status filtering is unavailable because lifecycle status is not stored"
-            ),
-        )
     return list_employees(
         session,
         principal,
         search=q if q is not None else search,
+        show=show,
         offset=offset,
         limit=limit,
     )
@@ -112,6 +112,98 @@ def get_employee_by_id(
     return get_employee(session, principal, employee_id)
 
 
+@router.get("/{employee_id}/history", response_model=EmployeeHistoryResponse)
+def get_employee_history(
+    employee_id: UUID,
+    principal: Principal = Depends(employees_read_required),
+    session: Session = Depends(get_db_session),
+) -> EmployeeHistoryResponse:
+    return list_employee_history(session, principal, employee_id)
+
+
+@router.post(
+    "/{employee_id}/mark-as-joined",
+    response_model=EmployeeDetailResponse,
+    response_model_exclude_unset=True,
+)
+def post_mark_employee_joined(
+    employee_id: UUID,
+    body: EmployeeJoinInput,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    _: Principal = Depends(employees_manage_required),
+    session: Session = Depends(get_db_session),
+) -> EmployeeDetailResponse:
+    try:
+        employee = mark_employee_joined(
+            session,
+            principal,
+            employee_id,
+            body.first_working_day,
+        )
+        record_audit_event(
+            session,
+            request,
+            action="employee.joined",
+            result="success",
+            tenant_id=principal.tenant.id,
+            actor_user_id=principal.user.id,
+            target_employee_id=employee.id,
+            location_id=principal.auth_session.current_location_id,
+            details={"first_working_day": body.first_working_day.isoformat()},
+        )
+        session.commit()
+        return get_employee(session, principal, employee_id)
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Employee lifecycle update could not be saved",
+        ) from error
+
+
+@router.post(
+    "/{employee_id}/record-leaving",
+    response_model=EmployeeDetailResponse,
+    response_model_exclude_unset=True,
+)
+def post_record_employee_leaving(
+    employee_id: UUID,
+    body: EmployeeLeavingInput,
+    request: Request,
+    principal: Principal = Depends(require_csrf),
+    _: Principal = Depends(employees_manage_required),
+    session: Session = Depends(get_db_session),
+) -> EmployeeDetailResponse:
+    try:
+        employee = record_employee_leaving(
+            session,
+            principal,
+            employee_id,
+            body.last_working_day,
+            body.reason,
+        )
+        record_audit_event(
+            session,
+            request,
+            action="employee.left",
+            result="success",
+            tenant_id=principal.tenant.id,
+            actor_user_id=principal.user.id,
+            target_employee_id=employee.id,
+            location_id=principal.auth_session.current_location_id,
+            details={"last_working_day": body.last_working_day.isoformat()},
+        )
+        session.commit()
+        return get_employee(session, principal, employee_id)
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Employee lifecycle update could not be saved",
+        ) from error
+
+
 @router.patch("/{employee_id}", response_model=EmployeeResponse)
 def patch_employee(
     employee_id: UUID,
@@ -126,6 +218,13 @@ def patch_employee(
             principal.membership.role_code, "employees.pay"
         ):
             _record_denied_pay_access(session, request, principal)
+        previous_login_user_id = None
+        if "login_user_id" in body.model_fields_set:
+            previous_login_user_id = get_employee(
+                session,
+                principal,
+                employee_id,
+            ).login_user_id
         employee = update_employee(session, principal, employee_id, body)
         record_audit_event(
             session,
@@ -134,8 +233,25 @@ def patch_employee(
             result="success",
             tenant_id=principal.tenant.id,
             actor_user_id=principal.user.id,
+            target_employee_id=employee.id,
             location_id=principal.auth_session.current_location_id,
+            details={"changed_fields": sorted(body.model_fields_set)},
         )
+        if (
+            "login_user_id" in body.model_fields_set
+            and employee.login_user_id is not None
+            and employee.login_user_id != previous_login_user_id
+        ):
+            record_audit_event(
+                session,
+                request,
+                action="employee.login_linked",
+                result="success",
+                tenant_id=principal.tenant.id,
+                actor_user_id=principal.user.id,
+                target_employee_id=employee.id,
+                location_id=principal.auth_session.current_location_id,
+            )
         session.commit()
         session.refresh(employee)
         return employee
@@ -173,8 +289,21 @@ def post_employee(
             result="success",
             tenant_id=principal.tenant.id,
             actor_user_id=principal.user.id,
+            target_employee_id=employee.id,
             location_id=principal.auth_session.current_location_id,
+            details={"status": "Joining"},
         )
+        if employee.login_user_id is not None:
+            record_audit_event(
+                session,
+                request,
+                action="employee.login_linked",
+                result="success",
+                tenant_id=principal.tenant.id,
+                actor_user_id=principal.user.id,
+                target_employee_id=employee.id,
+                location_id=principal.auth_session.current_location_id,
+            )
         session.commit()
         session.refresh(employee)
         return employee

@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -309,17 +310,31 @@ class SecurityAuditEvent(Base):
     __table_args__ = (
         Index("ix_security_audit_tenant_created", "tenant_id", "created_at"),
         Index("ix_security_audit_actor_created", "actor_user_id", "created_at"),
+        Index(
+            "ix_security_audit_employee_history",
+            "tenant_id",
+            "target_employee_id",
+            "created_at",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "target_employee_id"],
+            ["hr_employee.tenant_id", "hr_employee.id"],
+            name="fk_security_audit_employee_tenant",
+            ondelete="RESTRICT",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     actor_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     target_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    target_employee_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     tenant_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     location_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     action: Mapped[str] = mapped_column(String(80), nullable=False)
     result: Mapped[str] = mapped_column(String(20), nullable=False)
     request_id: Mapped[str] = mapped_column(String(64), nullable=False)
     source_ip: Mapped[str | None] = mapped_column(String(64))
+    details: Mapped[dict[str, object] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
